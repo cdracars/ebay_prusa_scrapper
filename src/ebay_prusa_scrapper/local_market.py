@@ -1,0 +1,450 @@
+"""Import saved listing observations and summarize their latest known prices.
+
+This module performs no network requests and never executes saved page scripts.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import sqlite3
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from statistics import median
+from urllib.parse import urlparse
+
+from bs4 import BeautifulSoup
+
+
+class ImportFailure(ValueError):
+    """The saved file cannot be interpreted as listing results."""
+
+
+@dataclass(frozen=True)
+class Observation:
+    item_id: str
+    title: str
+    price: str
+    shipping: str | None
+    currency: str
+    condition: str
+    price_kind: str
+    model: str
+    category: str
+    link: str
+    observed_at: str
+    time_basis: str
+
+
+def classify(title: str) -> tuple[str, str]:
+    """Infer model/category from title only, without price or MSRP assumptions."""
+    model = "Unknown"
+    patterns = (
+        ("MK4S", r"\bmk\s*4s\b"),
+        ("MK4", r"\bmk\s*4\b"),
+        ("MK3S+", r"\bmk\s*3\s*s\+"),
+        ("MK3S", r"\bmk\s*3\s*s\b"),
+        ("MK3", r"\bmk\s*3\b"),
+        ("MINI+", r"\bmini\+"),
+        ("MINI", r"\bmini\b"),
+        ("CORE ONE L", r"\bcore\s*(?:one|1)\s*l\b"),
+        ("CORE ONE", r"\bcore\s*(?:one|1)\b"),
+        ("XL", r"\bprusa\s+xl\b"),
+    )
+    for name, pattern in patterns:
+        if re.search(pattern, title, re.IGNORECASE):
+            model = name
+            break
+    parts = re.search(
+        r"\b(nozzle|hotend|sheet|extruder|thermistor|sensor|spool holder|upgrade|spare|replacement)\b",
+        title,
+        re.IGNORECASE,
+    )
+    category = (
+        "parts_or_upgrade"
+        if parts
+        else ("printer" if model != "Unknown" else "unclassified")
+    )
+    return model, category
+
+
+def money(value: object, *, shipping: bool = False) -> str | None:
+    """Parse a single amount; ranges and unknown shipping stay unknown."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip()
+    if shipping and re.fullmatch(r"free(?: shipping| postage)?", text, re.IGNORECASE):
+        return "0.00"
+    match = re.fullmatch(
+        r"(?:US\s*\$|USD\s*|\$|EUR\s*|€|GBP\s*|£|CAD\s*|C\s*\$|AUD\s*|AU\s*\$)?"
+        r"\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:USD|EUR|GBP|CAD|AUD)?"
+        r"(?:\s+(?:shipping|postage))?",
+        text,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    try:
+        amount = Decimal(match.group(1).replace(",", ""))
+    except InvalidOperation:
+        return None
+    if not amount.is_finite() or amount < 0 or (not shipping and amount == 0):
+        return None
+    try:
+        return str(amount.quantize(Decimal("0.01")))
+    except InvalidOperation:
+        return None
+
+
+def timestamp(value: object, fallback: datetime) -> tuple[str, str]:
+    if value not in (None, ""):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ImportFailure("invalid observation timestamp") from exc
+        basis = "source"
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+            basis = "source timezone unknown; interpreted as UTC"
+    else:
+        parsed, basis = fallback, "file modification time; capture time unknown"
+    return parsed.astimezone(timezone.utc).isoformat(), basis
+
+
+def normalize(row: dict, fallback: datetime, source_time: object = None) -> Observation:
+    title = str(row.get("title") or row.get("name") or "").strip()
+    raw_price = row.get("price", row.get("asking_price"))
+    price = money(raw_price)
+    link = str(row.get("link") or row.get("url") or row.get("itemWebUrl") or "").strip()
+    item_id = str(row.get("item_id") or row.get("id") or "").strip()
+    if link:
+        parsed = urlparse(link)
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.hostname
+            or not (
+                parsed.hostname == "ebay.com" or parsed.hostname.endswith(".ebay.com")
+            )
+        ):
+            raise ImportFailure("listing URL must be an ebay.com item URL")
+        found = re.search(r"/itm/(?:[^/]+/)?(\d{9,15})(?:/|$)", parsed.path)
+        if not found:
+            raise ImportFailure("listing URL has no eBay item ID")
+        if item_id and item_id != found.group(1):
+            raise ImportFailure("item ID conflicts with URL")
+        item_id = found.group(1)
+    if not re.fullmatch(r"\d{9,15}", item_id):
+        raise ImportFailure("missing or invalid eBay item ID")
+    if not title or price is None:
+        raise ImportFailure("missing title or invalid single price")
+    raw_currency = row.get("currency")
+    if raw_currency:
+        currency = str(raw_currency).upper().strip()
+    else:
+        display = str(raw_price)
+        if "€" in display or "EUR" in display.upper():
+            currency = "EUR"
+        elif "£" in display or "GBP" in display.upper():
+            currency = "GBP"
+        elif re.search(r"CAD|C\s*\$", display, re.IGNORECASE):
+            currency = "CAD"
+        elif re.search(r"AUD|AU\s*\$", display, re.IGNORECASE):
+            currency = "AUD"
+        else:
+            currency = "USD"
+    if not re.fullmatch(r"[A-Z]{3}", currency):
+        raise ImportFailure("invalid currency code")
+    kind = str(row.get("price_kind") or row.get("auction_type") or "asking").casefold()
+    if kind in ("auction", "current_bid", "bid"):
+        kind = "current_bid"
+    elif kind in ("hybrid", "mixed"):
+        kind = "mixed"
+    elif kind in ("asking", "buy it now", "fixed_price"):
+        kind = "asking"
+    else:
+        raise ImportFailure("unknown price_kind")
+    observed_at, basis = timestamp(
+        row.get("observed_at") or row.get("timestamp") or source_time, fallback
+    )
+    model, category = classify(title)
+    return Observation(
+        item_id,
+        title,
+        price,
+        money(row.get("shipping_cost", row.get("shipping")), shipping=True),
+        currency,
+        str(row.get("condition") or "unknown").strip().casefold(),
+        kind,
+        model,
+        category,
+        "https://www.ebay.com/itm/" + item_id,
+        observed_at,
+        basis,
+    )
+
+
+def html_rows(text: str) -> list[dict]:
+    soup = BeautifulSoup(text, "html.parser")
+    rows = []
+    for card in soup.select(".s-item, .s-card"):
+        title = card.select_one(".s-item__title, .s-card__title")
+        price = card.select_one(".s-item__price, .s-card__price, [itemprop='price']")
+        link = card.select_one("a[href*='/itm/']")
+        if title and title.get_text(" ", strip=True).casefold().startswith(
+            "shop on ebay"
+        ):
+            continue
+        if not title or not price or not link:
+            rows.append({})
+            continue
+        shipping = card.select_one(".s-item__logisticsCost, .s-card__shipping")
+        condition = card.select_one(
+            ".s-item__subtitle .SECONDARY_INFO, .s-card__subtitle"
+        )
+        bids = card.select_one(".s-item__bidCount, .s-card__bid-count")
+        rows.append(
+            {
+                "title": title.get_text(" ", strip=True),
+                "price": price.get("content") or price.get_text(" ", strip=True),
+                "link": link.get("href"),
+                "shipping": shipping.get_text(" ", strip=True) if shipping else None,
+                "condition": condition.get_text(" ", strip=True) if condition else None,
+                "price_kind": "current_bid" if bids else "asking",
+            }
+        )
+    if not rows:
+        raise ImportFailure(
+            "no recognized listing cards; this is not evidence of an empty market"
+        )
+    return rows
+
+
+def parse_file(path: Path, content: bytes) -> tuple[list[Observation], list[str]]:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ImportFailure("save or export the file as UTF-8") from exc
+    source_time = None
+    extension = path.suffix.casefold()
+    if extension == ".json":
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ImportFailure("malformed JSON") from exc
+        if isinstance(payload, dict) and isinstance(payload.get("listings"), list):
+            source_time = payload.get("timestamp")
+            rows = payload["listings"]
+            if "total_listings" in payload and payload["total_listings"] != len(rows):
+                raise ImportFailure("total_listings disagrees with the listing array")
+        elif isinstance(payload, list):
+            rows = payload
+        else:
+            raise ImportFailure(
+                "JSON must be a listing array or an object containing listings"
+            )
+    elif extension == ".csv":
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            raise ImportFailure("CSV has no header")
+        reader.fieldnames = [name.strip().casefold() for name in reader.fieldnames]
+        if not ({"title", "name"} & set(reader.fieldnames)) or not (
+            {"price", "asking_price"} & set(reader.fieldnames)
+        ):
+            raise ImportFailure("CSV needs title and price columns")
+        rows = list(reader)
+    elif extension in (".html", ".htm"):
+        rows = html_rows(text)
+    else:
+        raise ImportFailure("supported formats are HTML, JSON and CSV")
+    fallback = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+    observations: dict[str, Observation] = {}
+    disputed = set()
+    issues = []
+    for index, row in enumerate(rows, 1):
+        try:
+            if not isinstance(row, dict):
+                raise ImportFailure("listing is not an object")
+            observation = normalize(row, fallback, source_time)
+            if observation.item_id in disputed:
+                raise ImportFailure(
+                    "item ID was excluded due to conflicting duplicate rows"
+                )
+            previous = observations.get(observation.item_id)
+            if previous is not None and previous != observation:
+                disputed.add(observation.item_id)
+                del observations[observation.item_id]
+                raise ImportFailure("conflicting duplicate item ID in one file")
+            observations[observation.item_id] = observation
+        except ImportFailure as exc:
+            issues.append(f"row {index}: {exc}")
+    if rows and not observations:
+        raise ImportFailure(f"no usable observations ({len(issues)} rejected rows)")
+    return list(observations.values()), issues
+
+
+class Market:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = sqlite3.connect(path)
+        self.connection.row_factory = sqlite3.Row
+        self.connection.executescript("""
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS imports (
+                digest TEXT PRIMARY KEY, source TEXT NOT NULL, imported_at TEXT NOT NULL,
+                count INTEGER NOT NULL, issues TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS observations (
+                import_digest TEXT NOT NULL REFERENCES imports(digest),
+                item_id TEXT NOT NULL, title TEXT NOT NULL, price TEXT NOT NULL,
+                shipping TEXT, currency TEXT NOT NULL, condition TEXT NOT NULL,
+                price_kind TEXT NOT NULL, model TEXT NOT NULL, category TEXT NOT NULL,
+                link TEXT NOT NULL, observed_at TEXT NOT NULL, time_basis TEXT NOT NULL,
+                PRIMARY KEY (import_digest, item_id)
+            );
+            CREATE INDEX IF NOT EXISTS observation_time ON observations(item_id, observed_at);
+        """)
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def import_file(self, path: Path) -> dict:
+        if path.stat().st_size > 25 * 1024 * 1024:
+            raise ImportFailure("file exceeds the 25 MiB limit")
+        content = path.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        existing = self.connection.execute(
+            "SELECT count, issues FROM imports WHERE digest=?", (digest,)
+        ).fetchone()
+        if existing:
+            return {
+                "source": str(path),
+                "status": "already_imported",
+                "count": existing["count"],
+                "issues": json.loads(existing["issues"]),
+            }
+        rows, issues = parse_file(path, content)
+        columns = list(Observation.__dataclass_fields__)
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO imports VALUES (?, ?, ?, ?, ?)",
+                (
+                    digest,
+                    str(path.resolve()),
+                    datetime.now(timezone.utc).isoformat(),
+                    len(rows),
+                    json.dumps(issues),
+                ),
+            )
+            self.connection.executemany(
+                "INSERT INTO observations (import_digest,"
+                + ",".join(columns)
+                + ") VALUES ("
+                + ",".join("?" for _ in range(len(columns) + 1))
+                + ")",
+                [(digest, *asdict(row).values()) for row in rows],
+            )
+        return {
+            "source": str(path),
+            "status": "imported",
+            "count": len(rows),
+            "issues": issues,
+        }
+
+    def analyze(self) -> dict:
+        imports = [
+            dict(row)
+            for row in self.connection.execute(
+                "SELECT source, imported_at, count, issues FROM imports ORDER BY imported_at, digest"
+            )
+        ]
+        for record in imports:
+            record["issues"] = json.loads(record["issues"])
+        latest = [
+            dict(row)
+            for row in self.connection.execute("""
+            SELECT * FROM (
+                SELECT o.*, i.source, ROW_NUMBER() OVER (
+                    PARTITION BY item_id ORDER BY observed_at DESC, i.imported_at DESC, import_digest DESC
+                ) AS rank FROM observations o JOIN imports i ON i.digest=o.import_digest
+            ) WHERE rank=1 ORDER BY model, currency, item_id
+        """)
+        ]
+        buckets: dict[tuple, list[dict]] = {}
+        for row in latest:
+            key = tuple(
+                row[name]
+                for name in ("model", "category", "currency", "condition", "price_kind")
+            )
+            buckets.setdefault(key, []).append(row)
+        groups = []
+        for key, rows in sorted(buckets.items()):
+            prices = sorted(Decimal(row["price"]) for row in rows)
+            delivered = [
+                Decimal(row["price"]) + Decimal(row["shipping"])
+                for row in rows
+                if row["shipping"] is not None
+            ]
+            groups.append(
+                dict(
+                    zip(
+                        ("model", "category", "currency", "condition", "price_kind"),
+                        key,
+                    )
+                )
+                | {
+                    "count": len(rows),
+                    "minimum": str(min(prices)),
+                    "median": str(median(prices)),
+                    "maximum": str(max(prices)),
+                    "known_shipping": len(delivered),
+                    "median_delivered": str(median(delivered)) if delivered else None,
+                }
+            )
+        totals = self.connection.execute(
+            "SELECT COUNT(*), MIN(observed_at), MAX(observed_at) FROM observations"
+        ).fetchone()
+        return {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "imports": len(imports),
+            "import_records": imports,
+            "import_issues": sum(len(record["issues"]) for record in imports),
+            "observations": totals[0],
+            "distinct_items": len(latest),
+            "first_observation": totals[1],
+            "last_observation": totals[2],
+            "groups": groups,
+            "items": latest,
+            "note": "Latest known observation per eBay ID; asking prices and current bids, not sales. Availability is unverified. Missing shipping is unknown. Currency defaults to USD when absent. File dates may be modification times.",
+        }
+
+    def history(self, item_id: str) -> list[dict]:
+        rows = self.connection.execute(
+            """
+            SELECT o.*, i.source FROM observations o JOIN imports i ON i.digest=o.import_digest
+            WHERE item_id=? ORDER BY observed_at, i.imported_at, import_digest
+        """,
+            (item_id,),
+        )
+        seen = set()
+        history = []
+        for row in rows:
+            key = tuple(
+                row[name]
+                for name in (
+                    "observed_at",
+                    "price",
+                    "shipping",
+                    "currency",
+                    "condition",
+                    "price_kind",
+                )
+            )
+            if key not in seen:
+                history.append(dict(row))
+                seen.add(key)
+        return history

@@ -14,6 +14,9 @@ requires-python = ">=3.10"
 readme = "README.md"
 license = {text = "MIT"}
 
+[project.scripts]
+prusa-market = "ebay_prusa_scrapper.local_cli:main"
+
 
 [tool.pdm]
 distribution = true
