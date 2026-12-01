@@ -43,33 +43,57 @@ class Observation:
 
 def classify(title: str) -> tuple[str, str]:
     """Infer model/category from title only, without price or MSRP assumptions."""
+    title = title.upper()
     model = "Unknown"
     patterns = (
-        ("MK4S", r"\bmk\s*4s\b"),
-        ("MK4", r"\bmk\s*4\b"),
-        ("MK3S+", r"\bmk\s*3\s*s\+"),
-        ("MK3S", r"\bmk\s*3\s*s\b"),
-        ("MK3", r"\bmk\s*3\b"),
-        ("MINI+", r"\bmini\+"),
-        ("MINI", r"\bmini\b"),
-        ("CORE ONE L", r"\bcore\s*(?:one|1)\s*l\b"),
-        ("CORE ONE", r"\bcore\s*(?:one|1)\b"),
-        ("XL", r"\bprusa\s+xl\b"),
+        (None, r"\bMK\s*\d+(?:\.\d+)?\s*S?\s*\+?(?![\w.])"),
+        (None, r"\bMINI\s*\+?(?!\w)"),
+        (None, r"\bCORE\s*(?:ONE|1)\s*L?\s*\+?(?!\w)"),
+        (None, r"\bSL1S?(?:\s+SPEED)?\b"),
+        (None, r"\b(?:XL\+?|HT90|SLX|AFS)(?!\w)"),
+        ("Signature Oak", r"\bSIGNATURE\s+OAK\b"),
     )
     for name, pattern in patterns:
-        if re.search(pattern, title, re.IGNORECASE):
-            model = name
+        match = re.search(pattern, title)
+        if match:
+            model = name or re.sub(r"\s+", "", match.group()).replace("SPEED", "")
+            if model.startswith("CORE"):
+                model = model.replace("CORE1", "COREONE").replace("CORE", "CORE ")
+                model = model.replace("ONEL", "ONE L")
             break
+    # Accessory suffixes on a whole-printer listing do not turn it into a part.
+    main_title = re.split(r"\s+(?:WITH|W/|INCLUDES?|PLUS|\+)\s+", title)[0]
     parts = re.search(
-        r"\b(nozzle|hotend|sheet|extruder|thermistor|sensor|spool holder|upgrade|spare|replacement)\b",
-        title,
-        re.IGNORECASE,
+        r"\b(NOZZLES?|HOT\s*ENDS?|SHEETS?|EXTRUDERS?|THERMISTORS?|SENSORS?|"
+        r"SPOOL HOLDERS?|UPGRADES?|CONVERSION|SPARES?|REPLACEMENTS?|"
+        r"BUILD\s*PLATES?|PRINT\s*BEDS?|HEAT\s*BEDS?|FANS?|SHROUDS?|"
+        r"LOVE\s*BOARD|BOARDS?|MOTORS?|BELTS?|BEARINGS?|FRAMES?|"
+        r"PRINTED PARTS|PARTS? (?:KIT|ONLY)|ENCLOSURES?|FILAMENT|MMU\d*|"
+        r"PADS?|SCREWS?|HEATER BLOCKS?|PULLEYS?|SOCKS?|SPRINGS?|CASES?|"
+        r"DUCTS?|TOOLS?|SCREENS?|DISPLAYS?|CABLES?|POWER SUPPL(?:Y|IES)|"
+        r"COVERS?|BRACKETS?|ADAPTERS?|CONNECTORS?|RODS?|NUTS?|WASHERS?|"
+        r"GEARS?|FITTINGS?|HEATBREAKS?|WIRING|KNOBS?|REPAIR KITS?|MOD KITS?|"
+        r"CW1S?|WASH|CURING|FOR PARTS|INCOMPLETE)\b",
+        main_title,
     )
-    category = (
-        "parts_or_upgrade"
-        if parts
-        else ("printer" if model != "Unknown" else "unclassified")
+    compatible = re.search(
+        r"\bCOMPATIBLE\b|\b(?:FOR|FITS)\s+(?:ORIGINAL\s+)?(?:PRUSA|MK\d|MINI|CORE|XL)\b",
+        main_title,
     )
+    clone = re.search(r"\b(?:CLONE|ANET|GEEETECH)\b", title)
+    recognized = model != "Unknown" or bool(
+        re.search(r"\bPRUSA\b.*\b(?:PRINTER|KIT)\b", title)
+    )
+    if parts or compatible:
+        category = "parts_or_upgrade"
+    elif clone or not recognized:
+        category = "unclassified"
+    elif re.search(r"\bKIT\b|\bUNASSEMBLED\b", main_title):
+        category = "printer_kit"
+    elif re.search(r"\bBUNDLE\b|\s(?:WITH|W/|INCLUDES|PLUS|\+)\s", title):
+        category = "printer_bundle"
+    else:
+        category = "printer"
     return model, category
 
 
@@ -376,6 +400,7 @@ class Market:
         ]
         buckets: dict[tuple, list[dict]] = {}
         for row in latest:
+            row["model"], row["category"] = classify(row["title"])
             key = tuple(
                 row[name]
                 for name in ("model", "category", "currency", "condition", "price_kind")
@@ -445,6 +470,8 @@ class Market:
                 )
             )
             if key not in seen:
-                history.append(dict(row))
+                entry = dict(row)
+                entry["model"], entry["category"] = classify(entry["title"])
+                history.append(entry)
                 seen.add(key)
         return history

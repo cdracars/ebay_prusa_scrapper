@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import json
 import os
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8")
     try:
         return run(argv)
-    except (ImportFailure, OSError, sqlite3.Error) as exc:
+    except (ImportFailure, OSError, sqlite3.Error, TimeoutError) as exc:
         print(f"Prusa Market: {exc}", file=sys.stderr)
         return 1
 
@@ -39,6 +40,14 @@ def run(argv: list[str] | None = None) -> int:
         "--database", type=Path, default=default_directory() / "market.sqlite3"
     )
     commands = parser.add_subparsers(dest="command")
+    collecting = commands.add_parser(
+        "collect", help="Read all-Prusa searches through the local Wield browser"
+    )
+    collecting.add_argument("--pages", type=int, choices=range(1, 4), default=1)
+    collecting.add_argument("--open", action="store_true")
+    commands.add_parser(
+        "wield-status", help="Check the local browser connection without collecting"
+    )
     importing = commands.add_parser(
         "import", help="Import files or a folder recursively"
     )
@@ -56,8 +65,26 @@ def run(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.command:
         return desktop(args.database)
+    if args.command == "wield-status":
+        from .wield import local_status
+
+        print(json.dumps(asyncio.run(local_status()), indent=2))
+        return 0
     market = Market(args.database)
     try:
+        if args.command == "collect":
+            from .wield import collect
+
+            receipt = asyncio.run(
+                collect(market, args.database.parent / "captures", args.pages)
+            )
+            output = args.database.parent / "report.html"
+            write_report(market, output)
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+            print(output.resolve())
+            if args.open:
+                webbrowser.open(output.resolve().as_uri())
+            return int(bool(receipt["issues"] or receipt["import"]["issues"]))
         if args.command == "import":
             results = import_paths(market, args.paths)
             print(json.dumps(results, indent=2, ensure_ascii=False))

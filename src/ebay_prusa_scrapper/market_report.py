@@ -7,26 +7,34 @@ def render_report(analysis: dict) -> str:
     def text(value: object) -> str:
         return escape("unknown" if value is None else str(value), quote=True)
 
-    groups = "".join(
-        "<tr>"
-        + "".join(
-            "<td>" + text(row[key]) + "</td>"
-            for key in (
-                "model",
-                "category",
-                "condition",
-                "currency",
-                "price_kind",
-                "count",
-                "minimum",
-                "median",
-                "maximum",
-                "known_shipping",
-                "median_delivered",
+    def group_rows(rows):
+        return "".join(
+            "<tr>"
+            + "".join(
+                "<td>" + text(row[key]) + "</td>"
+                for key in (
+                    "model",
+                    "category",
+                    "condition",
+                    "currency",
+                    "price_kind",
+                    "count",
+                    "minimum",
+                    "median",
+                    "maximum",
+                    "known_shipping",
+                    "median_delivered",
+                )
             )
+            + "</tr>"
+            for row in rows
         )
-        + "</tr>"
-        for row in analysis["groups"]
+
+    primary = {"printer", "printer_kit", "printer_bundle"}
+    primary_count = sum(row["category"] in primary for row in analysis["items"])
+    groups = group_rows(row for row in analysis["groups"] if row["category"] in primary)
+    other_groups = group_rows(
+        row for row in analysis["groups"] if row["category"] not in primary
     )
     items = "".join(
         "<tr><td><a href='"
@@ -39,6 +47,7 @@ def render_report(analysis: dict) -> str:
             for key in (
                 "title",
                 "model",
+                "category",
                 "currency",
                 "price",
                 "shipping",
@@ -76,6 +85,8 @@ table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;p
 th{position:sticky;top:0;background:#e8edf4;white-space:nowrap}a{color:#1256a0}.muted{color:#566678}
 </style><h1>Prusa local market analysis</h1><p>Saved listing observations on this computer.</p>
 <div class="stats"><div><strong>"""
+        + text(primary_count)
+        + "</strong>printer / kit / bundle candidates</div><div><strong>"
         + text(analysis["imports"])
         + "</strong>imported files</div><div><strong>"
         + text(analysis["observations"])
@@ -93,12 +104,15 @@ th{position:sticky;top:0;background:#e8edf4;white-space:nowrap}a{color:#1256a0}.
         + text(analysis["generated_at"])
         + "</p>"
         + """
-<h2>Latest known price by group</h2><p>One latest observation per item. Title-based model and category are inferred. Conditions remain as recorded; groups are not currency-converted. A group with very few items is a small sample. Delivered-price medians use only rows with known shipping, excluding tax and fees.</p>
+<h2>Prusa printers, complete kits and bundles</h2><p>All model families are eligible, including older printers. One latest observation per item. Title-based model and category are inferred; a kit label does not verify completeness. Conditions remain as recorded; groups are not currency-converted. A group with very few items is a small sample. Delivered-price medians use only rows with known shipping, excluding tax and fees.</p>
 <div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Min</th><th>Median</th><th>Max</th><th>Known shipping</th><th>Delivered median</th></tr></thead><tbody>"""
         + groups
-        + """</tbody></table></div>
+        + """</tbody></table></div><details><summary>Parts, upgrades and unclassified listings (separate from printer comparisons)</summary>
+<div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Min</th><th>Median</th><th>Max</th><th>Known shipping</th><th>Delivered median</th></tr></thead><tbody>"""
+        + other_groups
+        + """</tbody></table></div></details>
 <h2>Latest known observations</h2><p>Links open eBay only when you select them. This report does not check availability.</p>
-<div class="scroll"><table><thead><tr><th>Item</th><th>Title</th><th>Model</th><th>Currency</th><th>Price</th><th>Shipping</th><th>Price kind</th><th>Observed</th><th>Time basis</th><th>Source file</th></tr></thead><tbody>"""
+<div class="scroll"><table><thead><tr><th>Item</th><th>Title</th><th>Model</th><th>Category</th><th>Currency</th><th>Price</th><th>Shipping</th><th>Price kind</th><th>Observed</th><th>Time basis</th><th>Source file</th></tr></thead><tbody>"""
         + items
         + "</tbody></table></div><h2>Import provenance and quality</h2>"
         + "<p>Identical item rows within a file collapse to one observation. Conflicting duplicate IDs are excluded entirely from that file. Rejected rows and conflicts are listed below.</p>"

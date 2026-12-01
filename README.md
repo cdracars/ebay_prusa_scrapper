@@ -39,7 +39,77 @@ uv run --locked prusa-market --database "C:\Analysis\prusa.sqlite3" import "C:\S
 uv run --locked prusa-market --database "C:\Analysis\prusa.sqlite3" report --output "C:\Analysis\report.html"
 ```
 
-## Input formats
+## Refresh through the local browser (all Prusa families)
+
+Wield's local browser route is the acquisition adapter. It needs Node.js 20+
+and a one-time unpacked extension install in Edge or Chrome. No Wield account,
+eBay developer key or hosted API key is needed. Local runs are free according
+to [Wield's pricing](https://wield.run/pricing); site limits still apply.
+
+```powershell
+uv sync --locked --python 3.10
+uv run --locked python scripts/setup-wield.py
+```
+
+Setup verifies the SHA-512 of `wield-mcp@0.1.5`, runs its local installer with
+all optional AI app registration declined, and narrows the prepared extension
+to `https://www.ebay.com/*` with no optional hosts. It registers the native
+messaging helper for Chromium browsers under the current user and creates `~/.wield`.
+Telemetry is off. Rerunning upstream `wield init` can restore its broader
+extension manifest; rerun our setup script before loading or reloading it.
+
+Then, in Edge, open `edge://extensions`, turn on Developer mode, choose
+**Load unpacked**, and select `C:\Users\cdrac\.wield\extension` (or the matching
+folder under your home directory). Review and approve the installation yourself.
+Expected extension ID: `mkgnkapppehppdfjgohaoclabmjgfkgn`.
+
+```powershell
+uv run --locked prusa-market wield-status
+uv run --locked prusa-market collect --open
+# Optional larger bounded sample: two pages per query, six recipe calls
+uv run --locked prusa-market collect --pages 2 --open
+```
+
+Double-click `scripts\refresh-prusa-market.cmd` for the default collection and
+report. Keep the browser open. `scripts\prusa-market.cmd` still opens the saved
+file importer. The collector searches **Prusa printer**, **Prusa kit** and
+**Prusa**, rather than a fixed model list. One page per query is the default;
+at most three pages per query (nine calls) are allowed per invocation. This is
+a bounded US eBay sample, not exhaustive coverage or sold-price evidence.
+
+Every run saves raw pages, normalized `listings.json` and `receipt.json` under
+the database's adjacent `captures` directory. Receipts record queries, pages,
+reported totals, exclusions and conflicts. A failed page withholds the whole
+run from the database. Captures already read remain for diagnosis. There are
+no automatic retries, background refreshes, paid/hosted fallbacks or challenge
+workarounds. A successful run with row exclusions imports valid observations,
+writes a report, and exits 1 so exclusions receive attention. Query matches
+collapse by item ID; conflicting duplicates are quarantined.
+
+The main price table separates whole printers, complete-kit candidates and
+bundles. Parts/upgrades and unclassified results have their own expandable
+table. Model inference supports MK generations (including decimal variants),
+MINI, CORE ONE/L, XL, SL1/S, HT90, SLX, AFS and Signature Oak. Prusa printer/kit
+titles with unrecognized model names stay eligible as `Unknown`. A kit label
+does not verify completeness. Classification is inferred from titles and
+reapplied when reporting existing observations, without deleting history or
+using price thresholds. Price ranges are excluded; unknown shipping remains
+unknown, and asking prices are separated from current bids.
+
+Verification on December 1, 2026: local MCP initialization and registry/signature
+checks passed with telemetry off; the extension reported offline. A replay of
+the earlier hosted Wield probe retained 26 of 29 listing records (two ranges
+and one unrelated title excluded). This verifies real-output parsing, not a
+fresh local-browser collection. Local collection acceptance remains pending
+until the prepared extension is loaded. The legacy scheduled scraper remains
+a separate entry point.
+
+The final title-classifier replay places 24 of those 26 retained observations
+in parts/upgrades and two in printer bundles. It found no standalone printer
+or complete-kit candidates in that small MK4S-focused probe. These counts are
+classification evidence, not a Prusa-wide market estimate.
+
+## Saved input formats
 
 All files must be UTF-8 and at most 25 MiB each.
 
