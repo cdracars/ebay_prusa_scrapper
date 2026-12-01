@@ -82,3 +82,45 @@ Private local evidence is under `%LOCALAPPDATA%\PrusaMarket`:
 No sold-price claims are supported by this probe. MCP initialization, tool
 allowlisting, sustained quotas, repeatability and scheduled operation remain
 unverified. Nothing was installed or configured as an MCP connection.
+
+## Higher recurring free allowances — December 1 follow-up
+
+**Wield is the next keyless candidate.** Its published pricing offers 60
+anonymous hosted reads per hour per network, and unmetered local runs through
+its browser extension and MCP server. The $1 sign-up credit is one-time and
+is not the basis of those recurring free options. Local runs have no Wield
+service charge; that does not guarantee unlimited site access or successful
+eBay requests. [Pricing](https://wield.run/pricing),
+[eBay recipe and route documentation](https://wield.run/mcp/ebay)
+
+One anonymous POST to the documented hosted run endpoint, using the US search
+recipe with `Prusa MK4S` and fixed-price filtering, returned HTTP 200, `ok: true`
+and listing records, including shipping and condition fields. The complete
+response and receipt timestamp are saved privately as
+`%LOCALAPPDATA%\PrusaMarket\captures\wield-prusa-probe-20261201.json`. No key,
+account, package installation, browser extension or recurring collection was
+configured. This tests one hosted HTTP run, not the local extension or an MCP
+client connection. The provider's reported total and sold counters are not
+independently verified market or transaction evidence. Range prices must not
+be silently reduced to their minimum if adapted for our importer.
+
+**Direct eBay has a larger published free quota:** 5,000 Browse API calls per
+day. Membership and the access tier are free, but require a developer account
+and app keys. Correction to the earlier broad approval discussion: eBay's
+partner questionnaire explicitly names Browse among APIs not requiring
+additional approval. Account/key activation still needs to be verified during
+setup; this review created no account or key.
+[Call limits](https://developer.ebay.com/develop/api/buy/api_call_limits),
+[free registration tier](https://developer.ebay.com/signin?tab=register),
+[Browse approval exception](https://ebaypartnernetwork.ebay.com/page/developer-questionnaire)
+
+For comparison, Pipeworx publishes 50 anonymous calls/day or 200/day with its
+free account. SteadyAPI lists 500 requests/month, so its free volume is lower
+than Pipeworx's registered daily allowance. These are service quotas, not
+guarantees of returned records or distinct listings.
+[Pipeworx pricing](https://pipeworx.io/pricing/),
+[SteadyAPI pricing](https://steadyapi.com/pages/pricing)
+
+Recommendation for Cody's no-developer-key preference: qualify Wield's hosted
+free route, then inspect/test its local browser route if needed. Keep imports
+and analysis local and retain explicit failure, source-time and quota handling.
