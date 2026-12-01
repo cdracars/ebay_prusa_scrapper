@@ -45,6 +45,20 @@ def run(argv: list[str] | None = None) -> int:
     )
     collecting.add_argument("--pages", type=int, choices=range(1, 4), default=1)
     collecting.add_argument("--open", action="store_true")
+    collecting.add_argument(
+        "--web-data",
+        type=Path,
+        default=default_directory() / "web/data",
+        help="Web feed directory (contains current/, historical/ and metadata.json)",
+    )
+    exporting = commands.add_parser(
+        "export-web",
+        help="Re-export a completed collection receipt without new network reads",
+    )
+    exporting.add_argument("receipt", type=Path)
+    exporting.add_argument(
+        "--web-data", type=Path, default=default_directory() / "web/data"
+    )
     commands.add_parser(
         "wield-status", help="Check the local browser connection without collecting"
     )
@@ -65,6 +79,18 @@ def run(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not args.command:
         return desktop(args.database)
+    if args.command == "export-web":
+        from .web_export import export_capture
+
+        try:
+            receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            raise ImportFailure("Choose a completed collection receipt.json") from exc
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("import"), dict):
+            raise ImportFailure("Choose a completed collection receipt.json")
+        receipt["import"]["source"] = str(args.receipt.parent / "listings.json")
+        print(export_capture(receipt, args.web_data))
+        return 0
     if args.command == "wield-status":
         from .wield import local_status
 
@@ -73,11 +99,13 @@ def run(argv: list[str] | None = None) -> int:
     market = Market(args.database)
     try:
         if args.command == "collect":
+            from .web_export import export_capture
             from .wield import collect
 
             receipt = asyncio.run(
                 collect(market, args.database.parent / "captures", args.pages)
             )
+            receipt["web_snapshot"] = str(export_capture(receipt, args.web_data))
             output = args.database.parent / "report.html"
             write_report(market, output)
             print(json.dumps(receipt, ensure_ascii=False, indent=2))

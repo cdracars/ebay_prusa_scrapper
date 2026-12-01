@@ -178,3 +178,38 @@ The old network scraper remains available as a separate legacy entry point;
 its failure behavior and limitations are documented in
 [publication-guard.md](docs/publication-guard.md). The local tool does not run
 that workflow or change any production schedule.
+
+## Compatible webview feed
+
+Every successful `collect` now also writes a web feed to
+`%LOCALAPPDATA%\PrusaMarket\web\data`. Set `--web-data` to the webview's
+`public\data` directory to update its local feed directly:
+
+```powershell
+uv run --locked prusa-market collect --web-data "C:\Users\cdrac\code\prusa-market-analysis\public\data"
+uv run --locked prusa-market export-web "C:\path\to\capture\receipt.json" --web-data "C:\Users\cdrac\code\prusa-market-analysis\public\data"
+```
+
+`export-web` reuses the adjacent normalized `listings.json` from a completed
+collection and makes no new browser requests. The feed uses the existing
+`timestamp`, `total_listings`, `listings` envelope and numeric legacy fields.
+Schema 2 adds `listing_kind` (printer, printer_kit, printer_bundle,
+parts_or_upgrade, unclassified), currency, condition, price kind, per-item dates
+and bounded-search coverage. Unknown shipping, seller metrics, MSRP deltas and
+auction end times are not invented. Local capture paths are excluded.
+
+The exporter saves historical snapshots and metadata, then atomically replaces
+`current/listings.json`. An unsuccessful collection cannot update that file.
+Only observations from the selected successful capture are exported; unrelated
+older database observations are not mixed into a new snapshot. This does not
+commit data, push branches, dispatch a deployment or change an existing schedule.
+The webview can open the exported JSON directly, without publishing anything.
+
+If exporting into a sparse checkout, hydrate its existing `public/data` first;
+otherwise excluded historical metadata is not present to preserve. The default
+export location is outside Git to avoid overwriting an unhydrated archive.
+
+Contract replay on December 1, 2026: the saved Wield hosted probe passed through
+this Python exporter and the new webview reader with 26 items and zero reader
+rejections (two bundles, 24 parts/upgrades). It is labeled saved capture replay;
+this does not establish a fresh local-browser acquisition.

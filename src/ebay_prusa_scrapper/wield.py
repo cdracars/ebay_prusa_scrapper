@@ -258,6 +258,7 @@ async def collect(
             encoding="utf-8",
         )
         receipt["import"] = market.import_file(snapshot)
+        receipt["completed_at"] = datetime.now(timezone.utc).isoformat()
         receipt["status"] = "imported"
         return receipt
     except BaseException as exc:
