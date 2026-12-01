@@ -1,39 +1,39 @@
-# src/main.py
-"""Entry point for the eBay Prusa scraper"""
+"""Entry point for the eBay Prusa scraper."""
 import logging
-from ebay_prusa_scrapper.config.settings import EbayScraperConfig
-from ebay_prusa_scrapper.scraper.ebay_scraper import scrape_ebay_listings
+
+from ebay_prusa_scrapper.scraper.ebay_scraper import ScrapeFailure, scrape_ebay_listings
 from ebay_prusa_scrapper.utils.file_saving import save_listings
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
-)
 
-def main():
-    """Scrape eBay listings and save to files"""
+logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+
+
+def main() -> int:
+    """Publish only when every configured, capped search completed."""
     keywords = ["Prusa MK3S", "Prusa MK4", "Prusa MINI", "Prusa Core One"]
-    zip_code = "73120"
-    max_pages = 2
-
     all_listings = []
+    completed_queries = 0
+    for keyword in keywords:
+        query_listings = []
+        try:
+            for batch in scrape_ebay_listings(keyword, "73120", 2):
+                query_listings.extend(batch)
+        except ScrapeFailure as exc:
+            status = "partial" if completed_queries else exc.status
+            logging.error(
+                "Collection withheld: status=%s cause=%s query=%r completed_queries=%s/%s detail=%s",
+                status, exc.cause, keyword, completed_queries, len(keywords), exc,
+            )
+            return 1
+        completed_queries += 1
+        all_listings.extend(query_listings)
+        logging.info("Collection query complete: query=%r listings=%s", keyword, len(query_listings))
 
-    try:
-        # Scrape all listings
-        for keyword in keywords:
-            logging.info(f"Starting scrape for keyword: {keyword}")
-            for batch in scrape_ebay_listings(keyword, zip_code, max_pages):
-                all_listings.extend(batch)
+    save_listings(all_listings)
+    status = "complete" if all_listings else "verified_empty"
+    logging.info("Collection published: status=%s listings=%s", status, len(all_listings))
+    return 0
 
-        # Save listings using file saving utility
-        save_listings(all_listings)
-
-        logging.info(f"Scraping completed. Total listings: {len(all_listings)}")
-
-    except Exception as e:
-        logging.error(f"Fatal error during scraping: {str(e)}")
-        raise
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

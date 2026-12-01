@@ -18,21 +18,15 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Install PDM
-        uses: pdm-project/setup-pdm@v3
-        with:
-          python-version: "3.10"
-          cache: true
-          version: 2.22.3
-
-      - name: Install UV
+      - name: Install locked dependencies
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          python -m pip install uv==0.11.28
+          uv sync --locked --python 3.10
 
-      - name: Enable UV and install dependencies
-        run: |
-          pdm config use_uv true
-          pdm install
+      - name: Run offline publication tests
+        env:
+          PYTHONPATH: src:src/ebay_prusa_scrapper
+        run: .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Ensure directories exist
         run: |

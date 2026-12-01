@@ -9,10 +9,14 @@ authors = [
 dependencies = [
     "requests>=2.32.3",
     "beautifulsoup4>=4.13.3",
+    "mcp==1.30.0",
 ]
 requires-python = ">=3.10"
 readme = "README.md"
 license = {text = "MIT"}
+
+[project.scripts]
+prusa-market = "ebay_prusa_scrapper.local_cli:main"
 
 
 [tool.pdm]
