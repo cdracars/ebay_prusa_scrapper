@@ -34,6 +34,11 @@ jobs:
           pdm config use_uv true
           pdm install
 
+      - name: Run offline publication tests
+        env:
+          PYTHONPATH: src:src/ebay_prusa_scrapper
+        run: .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
+
       - name: Ensure directories exist
         run: |
           mkdir -p public/data/current
