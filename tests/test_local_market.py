@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,6 +37,56 @@ class LocalMarketTests(unittest.TestCase):
             json.dumps(value) if not isinstance(value, str) else value, encoding="utf-8"
         )
         return path
+
+    def test_old_volume_and_unknown_dates_do_not_outvote_fresh_prices(self):
+        old_rows = [
+            ROW | {
+                "price": 100,
+                "link": f"https://www.ebay.com/itm/{820394366300 + i}",
+                "shipping_cost": 10,
+            }
+            for i in range(20)
+        ]
+        self.market.import_file(self.save("old.json", {
+            "timestamp": "2025-09-01T12:00:00Z", "listings": old_rows,
+        }))
+        self.market.import_file(self.save("fresh.json", {
+            "timestamp": "2026-12-01T12:00:00Z",
+            "listings": [ROW | {"price": 500, "shipping_cost": 20}],
+        }))
+        self.market.import_file(self.save("undated.json", [ROW | {
+            "price": 900, "link": "https://www.ebay.com/itm/820394366299",
+            "shipping_cost": 30,
+        }]))
+        now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        result = self.market.analyze(now=now)
+        group = result["groups"][0]
+        self.assertEqual(group["median"], "500.00")
+        self.assertEqual(group["median_delivered"], "520.00")
+        self.assertEqual(group["count"], 22)
+        self.assertEqual(group["effective_count"], "1.021")
+        self.assertEqual((group["minimum"], group["maximum"]), ("100.00", "900.00"))
+        later = self.market.analyze(now=datetime(2026, 12, 8, 12, tzinfo=timezone.utc))
+        fresh = next(row for row in later["items"] if row["item_id"] == ITEM)
+        self.assertEqual(fresh["recency_weight"], "0.5")
+        self.assertEqual(len(self.market.history(ITEM)), 1)
+
+    def test_old_only_even_sample_is_labelled_and_keeps_midpoint(self):
+        self.market.import_file(self.save("old.json", {
+            "timestamp": "2025-09-01T12:00:00Z",
+            "listings": [
+                ROW | {"price": 100},
+                ROW | {"price": 500, "link": "https://www.ebay.com/itm/820394366258"},
+            ],
+        }))
+        result = self.market.analyze(now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.assertEqual(result["groups"][0]["median"], "300.00")
+        self.assertEqual(
+            result["groups"][0]["evidence"], "Old or uncertain observations only"
+        )
+        report = render_report(result)
+        self.assertIn("Weighted median", report)
+        self.assertIn("Old or uncertain observations only", report)
 
     def test_snapshot_reimport_does_not_inflate_items_or_observations(self):
         path = self.save(

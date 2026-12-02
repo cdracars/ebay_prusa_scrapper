@@ -19,6 +19,8 @@ def render_report(analysis: dict) -> str:
                     "currency",
                     "price_kind",
                     "count",
+                    "effective_count",
+                    "evidence",
                     "minimum",
                     "median",
                     "maximum",
@@ -54,6 +56,7 @@ def render_report(analysis: dict) -> str:
                 "price_kind",
                 "observed_at",
                 "time_basis",
+                "recency_weight",
                 "source",
             )
         )
@@ -104,15 +107,15 @@ th{position:sticky;top:0;background:#e8edf4;white-space:nowrap}a{color:#1256a0}.
         + text(analysis["generated_at"])
         + "</p>"
         + """
-<h2>Prusa printers, complete kits and bundles</h2><p>All model families are eligible, including older printers. One latest observation per item. Title-based model and category are inferred; a kit label does not verify completeness. Conditions remain as recorded; groups are not currency-converted. A group with very few items is a small sample. Delivered-price medians use only rows with known shipping, excluding tax and fees.</p>
-<div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Min</th><th>Median</th><th>Max</th><th>Known shipping</th><th>Delivered median</th></tr></thead><tbody>"""
+<h2>Prusa printers, complete kits and bundles</h2><p>All model families are eligible, including older printers. One latest observation per item. Medians are weighted by observation age: weight halves every seven days, to a minimum of 0.1%; unknown or future capture dates also receive 0.1%. Effective items sum these weights. Groups without reliable observations in the last 28 days are labelled old or uncertain. Counts and min/max ranges retain all history. Title-based model and category are inferred; a kit label does not verify completeness. Conditions remain as recorded; groups are not currency-converted. Small samples are not valuations. Delivered medians use the same weights and only known shipping, excluding tax and fees.</p>
+<div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Effective items</th><th>Evidence</th><th>Min</th><th>Weighted median</th><th>Max</th><th>Known shipping</th><th>Weighted delivered median</th></tr></thead><tbody>"""
         + groups
         + """</tbody></table></div><details><summary>Parts, upgrades and unclassified listings (separate from printer comparisons)</summary>
-<div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Min</th><th>Median</th><th>Max</th><th>Known shipping</th><th>Delivered median</th></tr></thead><tbody>"""
+<div class="scroll"><table><thead><tr><th>Model</th><th>Category</th><th>Condition</th><th>Currency</th><th>Price kind</th><th>Items</th><th>Effective items</th><th>Evidence</th><th>Min</th><th>Weighted median</th><th>Max</th><th>Known shipping</th><th>Weighted delivered median</th></tr></thead><tbody>"""
         + other_groups
         + """</tbody></table></div></details>
 <h2>Latest known observations</h2><p>Links open eBay only when you select them. This report does not check availability.</p>
-<div class="scroll"><table><thead><tr><th>Item</th><th>Title</th><th>Model</th><th>Category</th><th>Currency</th><th>Price</th><th>Shipping</th><th>Price kind</th><th>Observed</th><th>Time basis</th><th>Source file</th></tr></thead><tbody>"""
+<div class="scroll"><table><thead><tr><th>Item</th><th>Title</th><th>Model</th><th>Category</th><th>Currency</th><th>Price</th><th>Shipping</th><th>Price kind</th><th>Observed</th><th>Time basis</th><th>Recency weight</th><th>Source file</th></tr></thead><tbody>"""
         + items
         + "</tbody></table></div><h2>Import provenance and quality</h2>"
         + "<p>Identical item rows within a file collapse to one observation. Conflicting duplicate IDs are excluded entirely from that file. Rejected rows and conflicts are listed below.</p>"

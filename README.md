@@ -145,6 +145,14 @@ UTC and explicitly flagged because their original timezone is unknown.
 
 ## What the analysis means
 
+Headline medians (including delivered prices) are weighted by observation age.
+Weight halves every seven days, down to 0.1%; unknown/uncertain or future capture
+dates receive 0.1% too. Effective items sum these weights. A group without reliable
+observations in the last 28 days is labelled old or uncertain, not a current market
+estimate. Raw counts and min/max ranges retain all observations. Age refers to
+the listing observation, not the printer model. Historical item records remain
+unchanged; importing an old file again does not make its source date fresh.
+
 Each eBay item ID counts once in the latest-known summary, even if it appears
 in many snapshots or queries. Earlier observations remain accessible through
 `history`. Identical rows within one file collapse; conflicting duplicate IDs

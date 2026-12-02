@@ -15,7 +15,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from statistics import median
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
@@ -23,6 +22,32 @@ from bs4 import BeautifulSoup
 
 class ImportFailure(ValueError):
     """The saved file cannot be interpreted as listing results."""
+
+
+def recency_weight(row: dict, now: datetime) -> Decimal:
+    """Weekly half-life; uncertain/future dates carry only 0.1% weight."""
+    if "unknown" in row["time_basis"].lower():
+        return Decimal("0.001")
+    observed = datetime.fromisoformat(row["observed_at"].replace("Z", "+00:00"))
+    age_days = (now - observed).total_seconds() / 86400
+    if age_days < 0:
+        return Decimal("0.001")
+    return Decimal(str(max(0.001, 2 ** (-age_days / 7))))
+
+
+def weighted_median(values: list[tuple[Decimal, Decimal]]) -> Decimal | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    halfway = sum(weight for _, weight in ordered) / 2
+    cumulative = Decimal(0)
+    for index, (value, weight) in enumerate(ordered):
+        cumulative += weight
+        if cumulative == halfway and index + 1 < len(ordered):
+            return (value + ordered[index + 1][0]) / 2
+        if cumulative > halfway:
+            return value
+    return ordered[-1][0]
 
 
 @dataclass(frozen=True)
@@ -379,7 +404,8 @@ class Market:
             "issues": issues,
         }
 
-    def analyze(self) -> dict:
+    def analyze(self, *, now: datetime | None = None) -> dict:
+        now = now or datetime.now(timezone.utc)
         imports = [
             dict(row)
             for row in self.connection.execute(
@@ -401,6 +427,7 @@ class Market:
         buckets: dict[tuple, list[dict]] = {}
         for row in latest:
             row["model"], row["category"] = classify(row["title"])
+            row["recency_weight"] = str(recency_weight(row, now))
             key = tuple(
                 row[name]
                 for name in ("model", "category", "currency", "condition", "price_kind")
@@ -409,8 +436,14 @@ class Market:
         groups = []
         for key, rows in sorted(buckets.items()):
             prices = sorted(Decimal(row["price"]) for row in rows)
+            weighted_prices = [
+                (Decimal(row["price"]), Decimal(row["recency_weight"])) for row in rows
+            ]
             delivered = [
-                Decimal(row["price"]) + Decimal(row["shipping"])
+                (
+                    Decimal(row["price"]) + Decimal(row["shipping"]),
+                    Decimal(row["recency_weight"]),
+                )
                 for row in rows
                 if row["shipping"] is not None
             ]
@@ -423,18 +456,30 @@ class Market:
                 )
                 | {
                     "count": len(rows),
+                    "effective_count": str(
+                        sum(weight for _, weight in weighted_prices).quantize(
+                            Decimal("0.001")
+                        )
+                    ),
+                    "evidence": (
+                        "Recent observations"
+                        if any(weight >= Decimal("0.0625") for _, weight in weighted_prices)
+                        else "Old or uncertain observations only"
+                    ),
                     "minimum": str(min(prices)),
-                    "median": str(median(prices)),
+                    "median": str(weighted_median(weighted_prices)),
                     "maximum": str(max(prices)),
                     "known_shipping": len(delivered),
-                    "median_delivered": str(median(delivered)) if delivered else None,
+                    "median_delivered": (
+                        str(weighted_median(delivered)) if delivered else None
+                    ),
                 }
             )
         totals = self.connection.execute(
             "SELECT COUNT(*), MIN(observed_at), MAX(observed_at) FROM observations"
         ).fetchone()
         return {
-            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "generated_at": now.isoformat(),
             "imports": len(imports),
             "import_records": imports,
             "import_issues": sum(len(record["issues"]) for record in imports),
